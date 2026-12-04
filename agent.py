@@ -39,14 +39,16 @@ sessions: dict[str, list[dict]] = {}
 
 
 def agent_token(resource: str) -> str:
-    """AgentID token for one MCP proxy (client credentials + resource), cached until shortly before expiry."""
+    """AgentID token for one MCP proxy (client credentials + resource), cached until shortly before expiry.
+    Scopes requested: AMP_AGENTID_SCOPES if Agent Manager set it, else AGENTID_SCOPES (its configuration); the
+    AgentID role decides which of them it actually gets."""
     tok, exp = _tokens.get(resource, (None, 0))
     if tok and exp - 60 > time.time():
         return tok
     r = http.post(os.environ["AMP_AGENTID_TOKEN_ENDPOINT"],
                   auth=(os.environ["AMP_AGENTID_CLIENT_ID"], os.environ["AMP_AGENTID_CLIENT_SECRET"]),
                   data={"grant_type": "client_credentials", "resource": resource,
-                        "scope": os.getenv("AMP_AGENTID_SCOPES", "")})
+                        "scope": os.getenv("AMP_AGENTID_SCOPES") or os.getenv("AGENTID_SCOPES", "")})
     r.raise_for_status()
     body = r.json()
     _tokens[resource] = (body["access_token"], time.time() + int(body.get("expires_in", 3600)))
