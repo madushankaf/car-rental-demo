@@ -18,6 +18,7 @@ import uuid
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
+from openai import APIStatusError, OpenAI
 from opentelemetry import context, propagate
 from pydantic import BaseModel
 from traceloop.sdk.decorators import agent, tool
@@ -34,6 +35,8 @@ SYSTEM = ("You are the Avis Budget Fleet Ops Copilot for branch managers and for
           f"transfer ids. Today is {time.strftime('%Y-%m-%d')}. Be brief.")
 
 http = httpx.Client(timeout=60)
+llm = OpenAI(base_url=os.environ["LLM_PROVIDER_URL"], api_key="gateway-managed", max_retries=0,
+             default_headers={os.getenv("LLM_KEY_HEADER", "API-Key"): os.environ["LLM_PROVIDER_KEY"]})
 _tokens: dict[str, tuple[str, float]] = {}
 sessions: dict[str, list[dict]] = {}
 
@@ -95,38 +98,31 @@ def _call_tool(server: str, tool_name: str, args: dict) -> str:
     return "\n".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
 
 
-def complete(messages: list[dict], tool_defs: list[dict]) -> dict:
-    r = http.post(os.environ["LLM_PROVIDER_URL"].rstrip("/") + "/chat/completions",
-                  headers={os.getenv("LLM_KEY_HEADER", "API-Key"): os.environ["LLM_PROVIDER_KEY"]},
-                  json={"model": MODEL, "temperature": 0, "messages": messages, "tools": tool_defs or None})
-    if r.status_code != 200:  # e.g. a gateway guardrail refused the prompt
-        return {"error": f"The AI Gateway refused this request (HTTP {r.status_code}): {r.text[:300]}"}
-    return r.json()["choices"][0]["message"]
-
-
 @agent(name="avis-fleet-ops-copilot")
 def run(session_id: str, message: str) -> dict:
     history = sessions.setdefault(session_id, [{"role": "system", "content": SYSTEM}])
     history.append({"role": "user", "content": message})
     used, available = [], tools()
     for _ in range(10):
-        msg = complete(history, available)
-        if "error" in msg:
+        try:
+            resp = llm.chat.completions.create(model=MODEL, temperature=0, messages=history, tools=available or None)
+        except APIStatusError as e:  # e.g. a gateway guardrail refused the prompt
             history.pop()
-            return {"response": msg["error"], "tools_used": used, "blocked": True}
-        history.append({k: v for k, v in msg.items() if v is not None and k in ("role", "content", "tool_calls")})
-        if not msg.get("tool_calls"):
-            return {"response": msg.get("content") or "", "tools_used": used}
-        for tc in msg["tool_calls"]:
-            fn = tc["function"]
-            used.append(fn["name"].replace("__", "."))
-            history.append({"role": "tool", "tool_call_id": tc["id"],
-                            "content": call_tool(fn["name"], json.loads(fn.get("arguments") or "{}"))})
+            return {"response": f"The AI Gateway refused this request ({e.status_code}): {e.response.text[:300]}",
+                    "tools_used": used, "blocked": True}
+        msg = resp.choices[0].message
+        history.append(msg.model_dump(exclude_none=True))
+        if not msg.tool_calls:
+            return {"response": msg.content or "", "tools_used": used}
+        for tc in msg.tool_calls:
+            used.append(tc.function.name.replace("__", "."))
+            history.append({"role": "tool", "tool_call_id": tc.id,
+                            "content": call_tool(tc.function.name, json.loads(tc.function.arguments or "{}"))})
     return {"response": "Sorry, that took too many steps.", "tools_used": used}
 
 
-def traced(request: Request, session_id: str, message: str) -> dict:
-    """Continue the caller's trace (W3C traceparent), so a request across agents is one trace."""
+def continue_trace(request: Request, session_id: str, message: str) -> dict:
+    """A2A: continue the calling agent's trace (W3C traceparent), so a request across agents is one trace."""
     token = context.attach(propagate.extract(dict(request.headers)))
     try:
         return run(session_id, message)
@@ -143,9 +139,9 @@ app = FastAPI(title="Avis Fleet Ops Copilot")
 
 
 @app.post("/chat")
-def chat(body: ChatIn, request: Request):
+def chat(body: ChatIn):
     session = body.session_id or str(uuid.uuid4())
-    return {**traced(request, session, body.message), "session_id": session}
+    return {**run(session, body.message), "session_id": session}  # a branch manager's question: its own trace
 
 
 AGENT_CARD = {
@@ -177,7 +173,7 @@ async def a2a(request: Request):
     msg = params.get("message") or {}
     text = "\n".join(p.get("text", "") for p in msg.get("parts", []) if p.get("kind") == "text")
     ctx = msg.get("contextId") or str(uuid.uuid4())
-    out = traced(request, f"a2a-{ctx}", text)
+    out = continue_trace(request, f"a2a-{ctx}", text)
     return {"jsonrpc": "2.0", "id": rid, "result": {
         "kind": "message", "role": "agent", "messageId": str(uuid.uuid4()), "contextId": ctx,
         "parts": [{"kind": "text", "text": out["response"]}],
