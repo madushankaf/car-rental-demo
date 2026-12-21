@@ -152,7 +152,6 @@ def agent_card(base_url: str) -> dict:
         "name": "Avis Fleet Ops Copilot", "version": "1.0.0",
         "description": "Checks fleet status and demand per Avis branch and moves cars between branches to cover shortfalls.",
         "supportedInterfaces": [{"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
-        "url": url, "preferredTransport": "JSONRPC", "protocolVersion": "0.3.0",  # for 0.3 clients
         "capabilities": {"streaming": False}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
         "skills": [{"id": "cover-shortfall", "name": "Cover a vehicle shortfall",
                     "description": "Find spare cars of a class at nearby branches and transfer them",
