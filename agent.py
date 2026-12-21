@@ -5,7 +5,7 @@ Registered as an A2A agent: Agent Manager reads its card and serves it through t
 rewrites the card's interface URL to the gateway. Callers (the Rental Assistant on AgentCore, the branch console) use
 that URL with a gateway API key (X-API-Key).
   GET  /.well-known/agent-card.json   its A2A agent card (A2A 1.0)
-  POST /a2a                           A2A JSON-RPC: SendMessage (A2A 1.0) or message/send (0.3)
+  POST /rpc (or /a2a)                 A2A JSON-RPC: SendMessage (A2A 1.0) or message/send (0.3)
   POST /chat                          plain chat, for local testing
 
 No credentials in this repository. Agent Manager injects its LLM configuration (LLM_PROVIDER_URL / LLM_PROVIDER_KEY),
@@ -147,7 +147,7 @@ def chat(body: ChatIn):
 
 
 def agent_card(base_url: str) -> dict:
-    url = os.getenv("A2A_PUBLIC_URL") or base_url.rstrip("/") + "/a2a"  # the gateway rewrites it to its own URL
+    url = os.getenv("A2A_PUBLIC_URL") or base_url.rstrip("/") + "/rpc"  # the gateway rewrites it to its own URL
     return {
         "name": "Avis Fleet Ops Copilot", "version": "1.0.0",
         "description": "Checks fleet status and demand per Avis branch and moves cars between branches to cover shortfalls.",
@@ -168,6 +168,7 @@ def card(request: Request):
     return agent_card(str(request.base_url))
 
 
+@app.post("/rpc")  # where Agent Manager's A2A proxy forwards JSON-RPC
 @app.post("/a2a")
 async def a2a(request: Request):
     """A2A JSON-RPC: one text message in, one agent message back. The contextId keeps a conversation's history.
