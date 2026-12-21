@@ -1,10 +1,12 @@
 """Agent B: Avis Fleet Ops Copilot. Hosted by WSO2 Agent Manager, which builds it from this repository, deploys it and
 promotes it across environments.
 
-Two ways in, both through Agent Manager's gateway (X-API-Key):
-  POST /chat                     branch managers' chat (Agent Manager chat-api: {"message", "session_id"} → {"response"})
-  POST /a2a                      A2A JSON-RPC (message/send) from other agents, e.g. the Rental Assistant on AgentCore
-  GET  /.well-known/agent-card.json   its A2A agent card
+Registered as an A2A agent: Agent Manager reads its card and serves it through the gateway's A2A proxy, which
+rewrites the card's interface URL to the gateway. Callers (the Rental Assistant on AgentCore, the branch console) use
+that URL with a gateway API key (X-API-Key).
+  GET  /.well-known/agent-card.json   its A2A agent card (A2A 1.0)
+  POST /a2a                           A2A JSON-RPC: SendMessage (A2A 1.0) or message/send (0.3)
+  POST /chat                          plain chat, for local testing
 
 No credentials in this repository. Agent Manager injects its LLM configuration (LLM_PROVIDER_URL / LLM_PROVIDER_KEY),
 its AgentID (AMP_AGENTID_*, exchanged for a token per MCP proxy) and its tracing settings. Its AgentID role decides
@@ -122,7 +124,7 @@ def run(session_id: str, message: str) -> dict:
 
 
 def continue_trace(request: Request, session_id: str, message: str) -> dict:
-    """A2A: continue the calling agent's trace (W3C traceparent), so a request across agents is one trace."""
+    """Continue the calling agent's trace (W3C traceparent), so a request across agents is one trace."""
     token = context.attach(propagate.extract(dict(request.headers)))
     try:
         return run(session_id, message)
@@ -144,40 +146,46 @@ def chat(body: ChatIn):
     return {**run(session, body.message), "session_id": session}  # a branch manager's question: its own trace
 
 
-AGENT_CARD = {
-    "protocolVersion": "0.3.0", "name": "Avis Fleet Ops Copilot", "version": "1.0.0",
-    "description": "Checks fleet status and demand per Avis branch and moves cars between branches to cover shortfalls.",
-    "url": os.getenv("A2A_PUBLIC_URL", "/a2a"), "preferredTransport": "JSONRPC",
-    "capabilities": {"streaming": False}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
-    "securitySchemes": {"apiKey": {"type": "apiKey", "in": "header", "name": "X-API-Key"}},
-    "security": [{"apiKey": []}],
-    "skills": [{"id": "cover-shortfall", "name": "Cover a vehicle shortfall",
-                "description": "Find spare cars of a class at nearby branches and transfer them",
-                "tags": ["fleet", "availability"], "examples": ["JFK needs 2 SUVs for Dec 19-22"]}],
-}
+def agent_card(base_url: str) -> dict:
+    url = os.getenv("A2A_PUBLIC_URL") or base_url.rstrip("/") + "/a2a"  # the gateway rewrites it to its own URL
+    return {
+        "name": "Avis Fleet Ops Copilot", "version": "1.0.0",
+        "description": "Checks fleet status and demand per Avis branch and moves cars between branches to cover shortfalls.",
+        "supportedInterfaces": [{"url": url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}],
+        "url": url, "preferredTransport": "JSONRPC", "protocolVersion": "0.3.0",  # for 0.3 clients
+        "capabilities": {"streaming": False}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
+        "skills": [{"id": "cover-shortfall", "name": "Cover a vehicle shortfall",
+                    "description": "Find spare cars of a class at nearby branches and transfer them",
+                    "tags": ["fleet", "availability"], "examples": ["JFK needs 2 SUVs for Dec 19-22"]},
+                   {"id": "fleet-status", "name": "Fleet status and demand",
+                    "description": "Cars ready, in cleaning or maintenance, and bookings vs capacity per branch",
+                    "tags": ["fleet"], "examples": ["How does JFK look for SUVs from Dec 18 to Dec 26?"]}],
+    }
 
 
 @app.get("/.well-known/agent-card.json")
 @app.get("/.well-known/agent.json")
-def agent_card():
-    return AGENT_CARD
+def card(request: Request):
+    return agent_card(str(request.base_url))
 
 
 @app.post("/a2a")
 async def a2a(request: Request):
-    """A2A JSON-RPC: message/send with text parts → one agent message back (each call is its own A2A context)."""
+    """A2A JSON-RPC: one text message in, one agent message back. The contextId keeps a conversation's history.
+    A call from another agent (metadata.caller) continues that agent's trace; a person's question starts its own."""
     req = await request.json()
     rid, params = req.get("id"), req.get("params") or {}
-    if req.get("method") != "message/send":
+    if req.get("method") not in ("SendMessage", "message/send"):
         return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "method not found"}}
     msg = params.get("message") or {}
-    text = "\n".join(p.get("text", "") for p in msg.get("parts", []) if p.get("kind") == "text")
+    text = "\n".join(p.get("text", "") for p in msg.get("parts", []) if "text" in p)
     ctx = msg.get("contextId") or str(uuid.uuid4())
-    out = continue_trace(request, f"a2a-{ctx}", text)
+    caller = (msg.get("metadata") or {}).get("caller")
+    out = continue_trace(request, f"a2a-{ctx}", text) if caller else run(f"a2a-{ctx}", text)
     return {"jsonrpc": "2.0", "id": rid, "result": {
         "kind": "message", "role": "agent", "messageId": str(uuid.uuid4()), "contextId": ctx,
         "parts": [{"kind": "text", "text": out["response"]}],
-        "metadata": {"tools_used": out["tools_used"]}}}
+        "metadata": {"tools_used": out["tools_used"], "blocked": out.get("blocked", False)}}}
 
 
 @app.get("/healthz")
