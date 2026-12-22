@@ -38,13 +38,30 @@ SYSTEM = ("You are the Avis Budget Fleet Ops Copilot for branch managers and for
 
 
 def _also_to_jaeger():
-    """Also export this agent's spans to Jaeger (JAEGER_OTLP_ENDPOINT), next to Agent Manager's exporter."""
+    """Also export this agent's spans to Jaeger (JAEGER_OTLP_ENDPOINT), next to Agent Manager's exporter. Jaeger gets
+    copies named after the agent (Agent Manager's instrumentation names the service after the script)."""
     endpoint = os.getenv("JAEGER_OTLP_ENDPOINT")
     provider = trace.get_tracer_provider()
-    if endpoint and hasattr(provider, "add_span_processor"):
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint.rstrip("/") + "/v1/traces")))
+    if not (endpoint and hasattr(provider, "add_span_processor")):
+        return
+    import copy
+
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    resource = Resource.create({"service.name": "avis-fleet-ops-copilot"})
+
+    class Named(OTLPSpanExporter):
+        def export(self, spans):
+            renamed = []
+            for s in spans:
+                c = copy.copy(s)
+                c._resource = resource
+                renamed.append(c)
+            return super().export(renamed)
+
+    provider.add_span_processor(BatchSpanProcessor(Named(endpoint=endpoint.rstrip("/") + "/v1/traces")))
 
 
 _also_to_jaeger()
