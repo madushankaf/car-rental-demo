@@ -1,0 +1,21 @@
+openapi: 3.0.3
+info: {title: Avis Quote Desk, version: "1.0"}
+paths:
+  /invocations:
+    post:
+      summary: Quote a rental from the Avis rates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, properties: {prompt: {type: string, example: Quote a 4-day SUV rental at JFK}}}
+      responses:
+        "200":
+          description: The quote
+          content:
+            application/json:
+              schema: {type: object, properties: {response: {type: string}}}
+  /ping:
+    get:
+      summary: Health
+      responses: {"200": {description: Healthy}}
