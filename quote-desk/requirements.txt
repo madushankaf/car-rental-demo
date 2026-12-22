@@ -1,0 +1,6 @@
+amp-instrumentation==0.4.1
+openai==1.82.0
+fastapi==0.115.12
+uvicorn==0.34.2
+opentelemetry-api<1.46
+opentelemetry-sdk<1.46
