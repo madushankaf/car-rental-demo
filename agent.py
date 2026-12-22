@@ -130,8 +130,18 @@ def _call_tool(server: str, tool_name: str, args: dict) -> str:
     return "\n".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
 
 
+def trace_id() -> str:
+    """The current request's trace id (32 hex), for links from the chat apps to Agent Manager and Jaeger."""
+    ctx = trace.get_current_span().get_span_context()
+    return format(ctx.trace_id, "032x") if ctx.is_valid else ""
+
+
 @agent(name="avis-fleet-ops-copilot")
 def run(session_id: str, message: str) -> dict:
+    return {**_run(session_id, message), "trace_id": trace_id()}
+
+
+def _run(session_id: str, message: str) -> dict:
     history = sessions.setdefault(session_id, [{"role": "system", "content": SYSTEM}])
     history.append({"role": "user", "content": message})
     used, available = [], tools()
@@ -215,7 +225,8 @@ async def a2a(request: Request):
     return {"jsonrpc": "2.0", "id": rid, "result": {
         "kind": "message", "role": "agent", "messageId": str(uuid.uuid4()), "contextId": ctx,
         "parts": [{"kind": "text", "text": out["response"]}],
-        "metadata": {"tools_used": out["tools_used"], "blocked": out.get("blocked", False)}}}
+        "metadata": {"tools_used": out["tools_used"], "blocked": out.get("blocked", False),
+                     "trace_id": out.get("trace_id", "")}}}
 
 
 @app.get("/healthz")
