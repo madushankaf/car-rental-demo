@@ -21,7 +21,7 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from openai import APIStatusError, OpenAI
-from opentelemetry import context, propagate
+from opentelemetry import context, propagate, trace
 from pydantic import BaseModel
 from traceloop.sdk.decorators import agent, tool
 
@@ -35,6 +35,19 @@ SYSTEM = ("You are the Avis Budget Fleet Ops Copilot for branch managers and for
           f"{NEARBY}. Before moving cars, check the source branch's demand for the same dates so you never create a "
           "shortfall there; move only what is needed. Never invent numbers: use your tools. Report what you did with "
           f"transfer ids. Today is {time.strftime('%Y-%m-%d')}. Be brief.")
+
+
+def _also_to_jaeger():
+    """Also export this agent's spans to Jaeger (JAEGER_OTLP_ENDPOINT), next to Agent Manager's exporter."""
+    endpoint = os.getenv("JAEGER_OTLP_ENDPOINT")
+    provider = trace.get_tracer_provider()
+    if endpoint and hasattr(provider, "add_span_processor"):
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint.rstrip("/") + "/v1/traces")))
+
+
+_also_to_jaeger()
 
 http = httpx.Client(timeout=60)
 llm = OpenAI(base_url=os.environ["LLM_PROVIDER_URL"], api_key="gateway-managed", max_retries=0,
